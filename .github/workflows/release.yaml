@@ -1,0 +1,62 @@
+# On every push to main: build the image, store it, then tell the config repo to use it.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+# One release at a time, so two pushes can't update the config repo at once.
+concurrency:
+  group: release
+
+permissions:
+  contents: read    # read this repo's code
+  packages: write   # upload images to GitHub's registry (GHCR)
+
+env:
+  IMAGE: ghcr.io/abir-011/shop
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the app code
+        uses: actions/checkout@v7
+
+      # Tag = short commit ID, so every image points back to the exact code.
+      - name: Choose the image tag
+        run: echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build the image
+        run: docker build --build-arg VERSION="$TAG" -t "$IMAGE:$TAG" .
+
+      # GITHUB_TOKEN is made by GitHub for each run. You don't create it.
+      - name: Push the image to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
+
+      # GITHUB_TOKEN only works on this repo, so the config repo needs its own token.
+      - name: Get the config repo
+        uses: actions/checkout@v7
+        with:
+          repository: abir-011/shop-gitops
+          token: ${{ secrets.CONFIG_REPO_TOKEN }}
+          path: config
+
+      # This commit is the deploy: Argo CD sees it and updates the cluster.
+      - name: Put the new tag in shop.yaml
+        working-directory: config
+        run: |
+          sed -i -E "s|^( *image: ).*|\1$IMAGE:$TAG|" shop.yaml
+          grep -q "image: $IMAGE:$TAG" shop.yaml
+          if git diff --quiet; then
+            echo "Already on $TAG, nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Deploy shop $TAG"
+          git push
