@@ -2,9 +2,16 @@ import os
 import random
 import socket
 
-from flask import Flask, render_template_string
+from flask import Flask, render_template_string, request
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 
 app = Flask(__name__)
+
+# Counts shop requests by result. Prometheus reads it from /metrics.
+REQUESTS = Counter("shop_requests_total", "Shop requests", ["status"])
+# Start both at 0, so "no errors yet" shows as 0 instead of missing.
+REQUESTS.labels("200")
+REQUESTS.labels("500")
 
 VERSION = os.getenv("VERSION", "dev")
 # Share of requests that fail on purpose, 0 to 1. Used later to demo a bad release.
@@ -35,6 +42,19 @@ def home():
     )
 
 
+@app.after_request
+def count_request(response):
+    # Skip automatic checks, so only real visits are counted.
+    if request.path not in ("/healthz", "/metrics"):
+        REQUESTS.labels(str(response.status_code)).inc()
+    return response
+
+
 @app.get("/healthz")
 def healthz():
     return "ok"
+
+
+@app.get("/metrics")
+def metrics():
+    return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
